@@ -2,7 +2,7 @@ import time
 import pandas as pd
 from nba_api.stats.endpoints import leaguegamelog
 
-SEASONS = ["2020-21", "2021-22", "2022-23", "2023-24", "2024-25", "2025-26"]
+SEASONS = ["2020-21", "2021-22", "2022-23", "2023-24", "2024-25", "2025-26", "2026-27"]
 
 def fetch(kind):
     # kind "P" = player game logs, "T" = team game logs

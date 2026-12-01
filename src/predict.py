@@ -3,6 +3,8 @@ import joblib
 import numpy as np
 import pandas as pd
 
+BASE = ["PTS", "REB", "AST", "FG3M", "STL", "BLK", "TOV"]
+
 
 def load_history():
     df = pd.read_csv("data/processed/player_games_clean.csv", parse_dates=["GAME_DATE"])
@@ -13,15 +15,35 @@ def load_history():
     return df.sort_values(["PLAYER_ID", "GAME_DATE"])
 
 
+def team_form(team):
+    # Saved by build_features.py: each team's last-10-game scoring, defence and pace
+    form = pd.read_csv("data/processed/team_form.csv", index_col="TEAM_ABBREVIATION")
+    if team not in form.index:
+        raise ValueError(f"Unknown team '{team}'. Use a code like BOS, LAL, MIA.")
+    return form.loc[team]
+
+
 def opponent_defence(opp):
-    t = pd.read_csv("data/raw/team_games.csv", parse_dates=["GAME_DATE"])
-    other = t[["GAME_ID", "TEAM_ABBREVIATION", "PTS"]].rename(
-        columns={"TEAM_ABBREVIATION": "OTHER_TEAM", "PTS": "PTS_ALLOWED"})
-    t = t.merge(other, on="GAME_ID")
-    t = t[(t["TEAM_ABBREVIATION"] == opp) & (t["OTHER_TEAM"] != opp)].sort_values("GAME_DATE")
-    if t.empty:
-        raise ValueError(f"Unknown team '{opp}'. Use a code like BOS, LAL, MIA.")
-    return t["PTS_ALLOWED"].tail(10).mean()
+    # Kept so older code (e.g. app.py) that calls it still works
+    return team_form(opp)["ALLOWED10"]
+
+
+def player_role(p):
+    # Same rule as build_features.py, using all of the player's games so far
+    reb36 = 36 * p["REB"].sum() / p["MIN"].sum()
+    ast36 = 36 * p["AST"].sum() / p["MIN"].sum()
+    if reb36 >= 9.5:
+        return "BIG"
+    if ast36 >= 5.5:
+        return "GUARD"
+    return "WING"
+
+
+def role_defence(opponent, role):
+    d = pd.read_csv("data/processed/opp_role_defence.csv", index_col=["OPPONENT", "ROLE"])
+    if (opponent, role) not in d.index:
+        return {f"OPP_{s}_VS_ROLE": np.nan for s in BASE}   # LightGBM handles blanks
+    return d.loc[(opponent, role)].to_dict()
 
 
 def find_player(hist, name):
@@ -35,12 +57,32 @@ def find_player(hist, name):
     return p
 
 
-def build_row(p, opponent, home, rest_days, features):
+def missing_teammates(hist, team, out_names):
+    # Mirrors build_features.py: only counts rotation players (15+ min over last 10)
+    # who have played for this team in its last 10 games.
+    team_games = hist[hist["TEAM_ABBREVIATION"] == team].drop_duplicates("GAME_ID")
+    recent_ids = set(team_games.sort_values("GAME_DATE")["GAME_ID"].tail(10))
+    pts = mins = count = 0
+    for name in out_names:
+        q = find_player(hist, name)
+        if q["GAME_ID"].iloc[-1] not in recent_ids or q["TEAM_ABBREVIATION"].iloc[-1] != team:
+            print(f"(ignoring {q['PLAYER_NAME'].iloc[-1]}: hasn't played for {team} in its last 10 games)")
+            continue
+        lvl_min = q["MIN"].tail(10).mean()
+        if lvl_min >= 15:
+            pts += q["PTS"].tail(10).mean()
+            mins += lvl_min
+            count += 1
+    return {"MISSING_PTS": pts, "MISSING_MIN": mins, "MISSING_PLAYERS": count}
+
+
+def build_row(p, opponent, home, rest_days, features, extras=None):
+    extras = extras or {}
     this_season = p[p["SEASON"] == p["SEASON"].iloc[-1]]
     row = {}
     for f in features:
-        if f == "OPP_PTS_ALLOWED_avg10":
-            row[f] = opponent_defence(opponent)
+        if f in extras:
+            row[f] = extras[f]
         elif f.endswith("_season_avg"):
             row[f] = this_season[f.replace("_season_avg", "")].mean()
         elif "_avg" in f:
@@ -53,10 +95,35 @@ def build_row(p, opponent, home, rest_days, features):
     return pd.DataFrame([row])[features]
 
 
-def predict(player, stat, line, opponent, home, rest_days=2):
+def predict(player, stat, line, opponent, home, rest_days=2, out=None):
     bundle = joblib.load(f"models/{stat}.pkl")
-    p = find_player(load_history(), player)
-    X = build_row(p, opponent.upper(), home, rest_days, bundle["features"])
+    hist = load_history()
+    p = find_player(hist, player)
+    opponent = opponent.upper()
+    team = p["TEAM_ABBREVIATION"].iloc[-1]
+
+    # The new pre-game features
+    own, opp = team_form(team), team_form(opponent)
+    extras = {
+        "OPP_PTS_ALLOWED_avg10": opp["ALLOWED10"],
+        "TEAM_PACE10": own["PACE10"],
+        "OPP_PACE10": opp["PACE10"],
+        "EXP_PACE": (own["PACE10"] + opp["PACE10"]) / 2,
+        "EXP_TEAM_PTS": (own["SCORED10"] + opp["ALLOWED10"]) / 2,
+    }
+    extras["EXP_TOTAL"] = extras["EXP_TEAM_PTS"] + (opp["SCORED10"] + own["ALLOWED10"]) / 2
+    extras.update(role_defence(opponent, player_role(p)))
+    extras.update(missing_teammates(hist, team, out or []))
+
+    # Stage 1: predict minutes first, then feed them to the stat model
+    pred_min = None
+    if "PRED_MIN" in bundle["features"]:
+        mb = joblib.load("models/MIN.pkl")
+        X_min = build_row(p, opponent, home, rest_days, mb["features"], extras)
+        pred_min = float(mb["model"].predict(X_min)[0])
+        extras["PRED_MIN"] = pred_min
+
+    X = build_row(p, opponent, home, rest_days, bundle["features"], extras)
     pred = float(bundle["model"].predict(X)[0])
 
     # How wrong was the model in the 1,500 test games with the most similar predictions?
@@ -68,6 +135,7 @@ def predict(player, stat, line, opponent, home, rest_days=2):
         "player": p["PLAYER_NAME"].iloc[-1],
         "last_game": p["GAME_DATE"].iloc[-1].date(),
         "expected": pred,
+        "minutes": pred_min,
         "prob_over": (outcomes > line).mean(),
         "low": np.percentile(outcomes, 10),
         "high": np.percentile(outcomes, 90),
@@ -82,10 +150,16 @@ if __name__ == "__main__":
     ap.add_argument("opponent", help="team code, e.g. MIA")
     ap.add_argument("--home", action="store_true")
     ap.add_argument("--rest", type=int, default=2)
+    ap.add_argument("--out", default="", help='injured teammates, e.g. "Jaylen Brown, Derrick White"')
     a = ap.parse_args()
 
-    r = predict(a.player, a.stat.upper(), a.line, a.opponent, a.home, a.rest)
+    out = [n.strip() for n in a.out.split(",") if n.strip()]
+    r = predict(a.player, a.stat.upper(), a.line, a.opponent, a.home, a.rest, out)
     print(f"\n{r['player']} vs {a.opponent.upper()} ({'home' if a.home else 'away'}), {a.stat.upper()}")
+    if out:
+        print(f"Teammates out:   {', '.join(out)}")
+    if r["minutes"] is not None:
+        print(f"Expected minutes: {r['minutes']:.1f}")
     print(f"Expected:        {r['expected']:.1f}")
     print(f"P(over {a.line}):  {r['prob_over']:.0%}")
     print(f"80% range:       {r['low']:.0f} to {r['high']:.0f}")

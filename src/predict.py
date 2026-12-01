@@ -46,6 +46,35 @@ def role_defence(opponent, role):
     return d.loc[(opponent, role)].to_dict()
 
 
+def feature_group(f):
+    # Puts the ~90 model inputs into a few groups a human can read
+    if f == "PRED_MIN" or f.startswith("MIN_"):
+        return "Minutes"
+    if f.startswith("MISSING_"):
+        return "Teammates out"
+    if f.startswith("OPP_"):
+        return "Opponent defence"
+    if "PACE" in f or f.startswith("EXP_"):
+        return "Pace and game total"
+    if f in ("HOME", "REST_DAYS", "BACK_TO_BACK"):
+        return "Home and rest"
+    if f.startswith(("FGA_", "FTA_", "FG3A_")):
+        return "Shot volume"
+    if f == "GAMES_PLAYED":
+        return "Games played this season"
+    return "Recent form"
+
+
+def explain(model, X):
+    # SHAP values: how much each input pushed THIS prediction up or down.
+    # LightGBM computes them itself (pred_contrib=True), no extra library needed.
+    contrib = model.predict(X, pred_contrib=True)[0]
+    start = contrib[-1]                    # the model's average prediction
+    parts = pd.Series(contrib[:-1], index=X.columns)
+    why = parts.groupby(feature_group).sum()
+    return start, why.reindex(why.abs().sort_values(ascending=False).index)
+
+
 def find_player(hist, name):
     p = hist[hist["PLAYER_NAME"].str.lower() == name.lower()]
     if p.empty:
@@ -125,6 +154,7 @@ def predict(player, stat, line, opponent, home, rest_days=2, out=None):
 
     X = build_row(p, opponent, home, rest_days, bundle["features"], extras)
     pred = float(bundle["model"].predict(X)[0])
+    start, why = explain(bundle["model"], X)
 
     # How wrong was the model in the 1,500 test games with the most similar predictions?
     tp, ta = bundle["test_pred"], bundle["test_actual"]
@@ -136,6 +166,8 @@ def predict(player, stat, line, opponent, home, rest_days=2, out=None):
         "last_game": p["GAME_DATE"].iloc[-1].date(),
         "expected": pred,
         "minutes": pred_min,
+        "start": start,      # average prediction before looking at this player
+        "why": why,          # how much each group of inputs moved it
         "prob_over": (outcomes > line).mean(),
         "low": np.percentile(outcomes, 10),
         "high": np.percentile(outcomes, 90),
@@ -164,3 +196,8 @@ if __name__ == "__main__":
     print(f"P(over {a.line}):  {r['prob_over']:.0%}")
     print(f"80% range:       {r['low']:.0f} to {r['high']:.0f}")
     print(f"(based on games up to {r['last_game']})")
+
+    print(f"\nWhy? Starts from the average prediction of {r['start']:.1f}, then:")
+    for name, value in r["why"].items():
+        print(f"  {name:<26}{value:+.1f}")
+    print(f"  {'= prediction':<26}{r['expected']:.1f}")

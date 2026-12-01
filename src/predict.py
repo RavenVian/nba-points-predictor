@@ -1,9 +1,16 @@
 import argparse
+from functools import lru_cache
 import joblib
 import numpy as np
 import pandas as pd
 
 BASE = ["PTS", "REB", "AST", "FG3M", "STL", "BLK", "TOV"]
+
+
+@lru_cache(maxsize=None)
+def load_model(name):
+    # Load each saved model once, then reuse it (much faster when predicting many players)
+    return joblib.load(f"models/{name}.pkl")
 
 
 def load_history():
@@ -124,9 +131,10 @@ def build_row(p, opponent, home, rest_days, features, extras=None):
     return pd.DataFrame([row])[features]
 
 
-def predict(player, stat, line, opponent, home, rest_days=2, out=None):
-    bundle = joblib.load(f"models/{stat}.pkl")
-    hist = load_history()
+def predict(player, stat, line, opponent, home, rest_days=2, out=None, hist=None):
+    bundle = load_model(stat)
+    if hist is None:
+        hist = load_history()
     p = find_player(hist, player)
     opponent = opponent.upper()
     team = p["TEAM_ABBREVIATION"].iloc[-1]
@@ -147,7 +155,7 @@ def predict(player, stat, line, opponent, home, rest_days=2, out=None):
     # Stage 1: predict minutes first, then feed them to the stat model
     pred_min = None
     if "PRED_MIN" in bundle["features"]:
-        mb = joblib.load("models/MIN.pkl")
+        mb = load_model("MIN")
         X_min = build_row(p, opponent, home, rest_days, mb["features"], extras)
         pred_min = float(mb["model"].predict(X_min)[0])
         extras["PRED_MIN"] = pred_min

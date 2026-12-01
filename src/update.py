@@ -23,4 +23,9 @@ for script in ["clean_data.py", "build_features.py", "train_all.py"]:
     print(f"\nRunning {script}...")
     subprocess.run([sys.executable, f"src/{script}"], check=True)
 
+# Live tracking: score yesterday's predictions, then log the next games BEFORE they start
+for step in ["score", "log"]:
+    print(f"\nTracking: {step}...")
+    subprocess.run([sys.executable, "src/track.py", step], check=True)
+
 print("\n✅ Update complete")

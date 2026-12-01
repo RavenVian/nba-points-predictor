@@ -1,5 +1,9 @@
+# Python
 .venv/
-data/
 __pycache__/
 .ipynb_checkpoints/
-models/
+.DS_Store
+
+# Big or rebuildable data stays on your Mac
+data/raw/
+data/processed/features.csv

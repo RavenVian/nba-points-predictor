@@ -38,8 +38,11 @@ def upcoming_games(days=7):
     return df[df["TIME_UTC"] > now - pd.Timedelta(hours=3)].sort_values("TIME_UTC").reset_index(drop=True)
 
 
+SCHEDULE_FILE = "data/processed/schedule.csv"
+
 if __name__ == "__main__":
     games = upcoming_games()
+    games.to_csv(SCHEDULE_FILE, index=False)   # the app reads this file (also works online)
     local = games["TIME_UTC"].dt.tz_convert("Australia/Melbourne")
     for t, r in zip(local, games.itertuples()):
         print(f"{t:%a %d %b %I:%M %p}  {r.AWAY} @ {r.HOME}")

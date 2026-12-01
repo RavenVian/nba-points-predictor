@@ -19,7 +19,7 @@ for kind, path in [("P", "data/raw/player_games.csv"), ("T", "data/raw/team_game
     print(f"  {len(new):,} rows this season")
     time.sleep(1.5)
 
-for script in ["clean_data.py", "build_features.py", "train_all.py"]:
+for script in ["clean_data.py", "build_features.py", "train_all.py", "schedule.py"]:
     print(f"\nRunning {script}...")
     subprocess.run([sys.executable, f"src/{script}"], check=True)
 
